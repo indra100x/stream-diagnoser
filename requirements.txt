@@ -1,0 +1,11 @@
+# Runtime dependencies are intentionally empty for the diagnostic core:
+# it uses only the Python standard library and external FFmpeg/FFprobe binaries.
+#
+# Desktop UI (Phase 8):
+#   pip install PySide6 pyqtgraph
+# Media decoding helpers (optional):
+#   pip install av
+# Development:
+#   pip install pytest
+#
+# See pyproject.toml optional-dependency groups.

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Stream Diagnoser
+GenericName=Stream Diagnostics
+Comment=Inspect live streams and recorded media with evidence-based diagnostics and Learning Mode
+Exec=stream-diagnoser %F
+TryExec=stream-diagnoser
+Icon=stream-diagnoser
+Terminal=false
+Categories=AudioVideo;Audio;Video;Utility;
+Keywords=stream;video;audio;mpegts;hls;diagnostics;ffmpeg;
+StartupNotify=true
+MimeType=video/mp2t;video/mp4;video/x-matroska;video/webm;audio/aac;audio/mpeg;
