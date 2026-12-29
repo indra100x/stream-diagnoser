@@ -13,33 +13,79 @@ ROLE_LABELS = (
 
 if QT_AVAILABLE:
     from PySide6.QtCore import Signal
-    from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+    from PySide6.QtWidgets import (
+        QComboBox,
+        QFileDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QLineEdit,
+        QPushButton,
+        QVBoxLayout,
+    )
 
-    class CaptureRoleSelector(QWidget):
+    from ui.icons import icon
+
+    class CaptureRoleSelector(QFrame):
         remove_requested = Signal(object)
 
-        def __init__(self, default_role: str = "receiver_primary", parent: Any = None) -> None:
+        def __init__(
+            self,
+            default_role: str = "receiver_primary",
+            parent: Any = None,
+            *,
+            show_remove: bool = False,
+        ) -> None:
             super().__init__(parent)
-            layout = QHBoxLayout(self)
-            layout.setContentsMargins(0, 0, 0, 0)
+            self.setObjectName("panelCard")
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(14, 12, 14, 12)
+            layout.setSpacing(8)
+            header = QHBoxLayout()
+            header.setSpacing(8)
+            role_label = QLabel("Role")
+            role_label.setObjectName("helperText")
             self.role_combo = QComboBox()
             for value, label in ROLE_LABELS:
                 self.role_combo.addItem(label, value)
             index = self.role_combo.findData(default_role)
             if index >= 0:
                 self.role_combo.setCurrentIndex(index)
+            self.host_edit = QLineEdit()
+            self.host_edit.setPlaceholderText("Host (optional)")
+            self.host_edit.setMaximumWidth(180)
+            self.remove_button = QPushButton("Remove")
+            self.remove_button.setProperty("variant", "danger")
+            self.remove_button.clicked.connect(lambda: self.remove_requested.emit(self))
+            self.remove_button.setVisible(show_remove)
+            header.addWidget(role_label)
+            header.addWidget(self.role_combo)
+            header.addStretch(1)
+            header.addWidget(self.host_edit)
+            header.addWidget(self.remove_button)
+            layout.addLayout(header)
+
+            row = QHBoxLayout()
+            row.setSpacing(8)
             self.source_edit = QLineEdit()
             self.source_edit.setPlaceholderText("Capture file path")
-            self.host_edit = QLineEdit()
-            self.host_edit.setPlaceholderText("Host label (optional)")
-            self.remove_button = QPushButton("Remove")
-            self.remove_button.clicked.connect(lambda: self.remove_requested.emit(self))
-            layout.addWidget(QLabel("Role"))
-            layout.addWidget(self.role_combo)
-            layout.addWidget(QLabel("Capture"))
-            layout.addWidget(self.source_edit, 1)
-            layout.addWidget(self.host_edit)
-            layout.addWidget(self.remove_button)
+            self.source_edit.setClearButtonEnabled(True)
+            self.browse_button = QPushButton("Browse…")
+            self.browse_button.setIcon(icon("folder"))
+            self.browse_button.clicked.connect(self._browse)
+            row.addWidget(self.source_edit, 1)
+            row.addWidget(self.browse_button)
+            layout.addLayout(row)
+
+        def _browse(self) -> None:
+            selected, _ = QFileDialog.getOpenFileName(
+                self,
+                "Choose a stream capture",
+                "",
+                "Stream captures (*.ts *.m2ts *.mts *.mp4 *.mkv *.webm *.flv *.aac *.mp3);;All files (*)",
+            )
+            if selected:
+                self.source_edit.setText(selected)
 
         def role(self) -> str:
             return str(self.role_combo.currentData())

@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-gui = ["PySide6>=6.7", "pyqtgraph>=0.13"]
+gui = ["PySide6-Essentials>=6.7"]
 media = ["av>=12"]
 dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.5"]
 

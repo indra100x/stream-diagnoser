@@ -22,9 +22,9 @@ build rules and phase plan live in [`agent.md`](agent.md).
 
 - Python **3.12+** (tested on 3.14).
 - FFmpeg and FFprobe on `PATH` for acquisition and media diagnostics.
-- Optional: `PySide6` (+ `pyqtgraph` for optional charts) for the desktop UI; `av` for an
-  independent decoder path. Headless diagnosis, comparison, reports, and Learning Mode work without
-  PySide6.
+- Optional: `PySide6` (installed via the lighter `PySide6-Essentials` package) for the desktop UI;
+  `av` for an independent decoder path. Headless diagnosis, comparison, reports, and Learning Mode
+  work without PySide6.
 
 ## Quick setup
 

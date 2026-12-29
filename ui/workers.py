@@ -15,6 +15,7 @@ if QT_AVAILABLE:
 
         result_ready = Signal(object)
         failed = Signal(str)
+        progress = Signal(object)
 
         def __init__(
             self,
@@ -29,13 +30,23 @@ if QT_AVAILABLE:
             self.session = session
             self.media_enabled = media_enabled
 
+        def _forward_progress(self, payload: Any) -> None:
+            self.progress.emit(payload)
+
         def run(self) -> None:
             try:
-                analyzed = self.controller.run_session(self.session, media_enabled=self.media_enabled)
+                analyzed = self.controller.run_session(
+                    self.session,
+                    media_enabled=self.media_enabled,
+                    progress_callback=self._forward_progress,
+                )
             except Exception as exc:  # noqa: BLE001 - boundary reports sanitized errors
                 self.failed.emit(redact_text(str(exc)))
             else:
                 self.result_ready.emit(analyzed)
+
+        def request_stop(self) -> str:
+            return self.controller.request_stop(self.session.session_id)
 
         def request_cancel(self) -> None:
             self.controller.cancel_session(self.session.session_id)

@@ -194,6 +194,12 @@ class FFmpegRemuxAdapter(ProtocolAdapter):
                     cancelled = True
                     stream_proc.kill()
                     break
+                if cancel.stop_requested:
+                    truncated = True
+                    stats.truncated = True
+                    stats.transport_stats["stopped_by_user"] = True
+                    stream_proc.kill()
+                    break
                 now_mono = time.monotonic()
                 if deadline is not None and now_mono >= deadline:
                     if run_deadline is not None and now_mono >= run_deadline:
@@ -282,7 +288,10 @@ class FFmpegRemuxAdapter(ProtocolAdapter):
         if sink_result.ephemeral:
             warnings.append("Capture is stored in a temporary file and removed after analysis unless kept.")
         if truncated and not cancelled and error is None:
-            warnings.append("Capture stopped at the configured time/byte limit.")
+            if stats.transport_stats.get("stopped_by_user"):
+                warnings.append("Live capture was stopped by the user; the received portion was analyzed.")
+            else:
+                warnings.append("Capture stopped at the configured time/byte limit.")
         return AcquisitionResult(
             success=success,
             stats=stats,

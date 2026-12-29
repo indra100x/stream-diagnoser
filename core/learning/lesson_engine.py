@@ -376,12 +376,22 @@ def render_lesson_html(
         "<!doctype html>",
         "<html lang=\"en\"><head><meta charset=\"utf-8\">",
         f"<title>{title} — Stream Diagnoser Learning Mode</title>",
-        "<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;line-height:1.55}"
-        "h1,h2,h3{line-height:1.25}section.block{border-left:4px solid #888;padding:.25rem 1rem;margin:1rem 0}"
-        ".block-plain_language{border-color:#2a7}.block-formal_definition{border-color:#268}"
-        ".block-lab{border-color:#b70;background:#fff8e8}code{background:#eee;padding:.1rem .25rem}"
-        "table{border-collapse:collapse}td,th{border:1px solid #999;padding:.25rem .5rem}"
-        ".note{color:#555;font-size:.9rem}</style>",
+        "<style>body{font-family:'Inter','Segoe UI','Noto Sans','DejaVu Sans',sans-serif;max-width:920px;"
+        "margin:12px auto;padding:0 10px;line-height:1.55;color:#0f172a;font-size:10.5pt}"
+        "h1{font-size:20pt;line-height:1.2;margin:4px 0 8px 0}h2{font-size:13pt;margin:18px 0 6px 0}"
+        "h3{font-size:11pt;margin:12px 0 4px 0;line-height:1.25}"
+        "p{margin:6px 0}section.block{border-left:3px solid #cbd5e1;background:#f8fafc;padding:6px 12px;margin:12px 0}"
+        ".block-plain_language{border-color:#3b82f6;background:#eff6ff}"
+        ".block-formal_definition{border-color:#6366f1;background:#eef2ff}"
+        ".block-worked_example{border-color:#10b981;background:#f0fdf4}"
+        ".block-lab{border-color:#f59e0b;background:#fffbeb}"
+        ".block-recap{border-color:#0ea5e9;background:#f0f9ff}"
+        "code{background:#e2e8f0;color:#334155;padding:1px 4px}"
+        "table{border-collapse:collapse;margin:8px 0;width:100%}"
+        "td,th{border:1px solid #e2e8f0;padding:5px 8px;text-align:left;vertical-align:top}"
+        "th{background:#f8fafc;color:#475569;font-size:9pt}"
+        "li{margin:3px 0}.note{color:#64748b;font-size:9pt}"
+        "dl{margin:6px 0}dt{color:#64748b;font-size:8.5pt;font-weight:600}dd{margin:0 0 4px 0}</style>",
         "</head><body>",
         f"<h1>{title}</h1>",
         f"<p>{html.escape(lesson.summary)}</p>",

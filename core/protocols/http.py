@@ -125,6 +125,10 @@ class HTTPAdapter(ProtocolAdapter):
                 if cancel.cancelled:
                     cancelled = True
                     break
+                if cancel.stop_requested:
+                    stats.truncated = True
+                    stats.transport_stats["stopped_by_user"] = True
+                    break
                 if limit_deadline is not None and time.monotonic() >= limit_deadline:
                     if run_deadline is not None and time.monotonic() >= run_deadline:
                         stats.truncated = True
@@ -177,6 +181,10 @@ class HTTPAdapter(ProtocolAdapter):
                         while True:
                             if cancel.cancelled:
                                 cancelled = True
+                                break
+                            if cancel.stop_requested:
+                                stats.truncated = True
+                                stats.transport_stats["stopped_by_user"] = True
                                 break
                             now_mono = time.monotonic()
                             if limit_deadline is not None and now_mono >= limit_deadline:
@@ -287,7 +295,10 @@ class HTTPAdapter(ProtocolAdapter):
         if sink_result.ephemeral:
             warnings.append("Capture is stored in a temporary file and removed after analysis unless kept.")
         if stats.truncated:
-            warnings.append("Acquisition was truncated before the source ended.")
+            if stats.transport_stats.get("stopped_by_user"):
+                warnings.append("Live capture was stopped by the user; the received portion was analyzed.")
+            else:
+                warnings.append("Acquisition was truncated before the source ended.")
         return AcquisitionResult(
             success=success,
             stats=stats,

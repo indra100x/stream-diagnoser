@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -10,6 +13,7 @@ from core.engine import EventBus, SessionManager
 from core.utils.validation import ValidationError
 from storage import AppSettings, Database, DatabaseError, SettingsError, SettingsStore
 from tests.fixtures.media_generator import ffmpeg_available, generate_media_fixtures
+from tests.fixtures.ts_builder import build_basic_ts
 
 pytestmark = pytest.mark.skipif(not ffmpeg_available(), reason="ffmpeg/ffprobe not available")
 
@@ -66,7 +70,9 @@ def test_application_controller_rejects_invalid_sources_and_honors_local_gate(tm
     session = controller.create_session("http://127.0.0.1:8080/private.ts?token=secret", allow_local=True)
     assert "secret" not in session.stream.source
     assert session.stream.protocol == "http"
+    assert session.config["acquisition"]["run_seconds"] == 10.0
     assert controller.cancel_session("missing") is False
+    assert controller.request_stop("missing") == "not_running"
     controller.close()
 
 
@@ -75,6 +81,7 @@ def test_settings_round_trip_and_errors(tmp_path):
     default = store.load()
     assert isinstance(default, AppSettings)
     assert default.allow_local is False and default.media_enabled is True
+    assert default.live_capture_seconds == 10
     custom = AppSettings(
         allow_local=True,
         media_enabled=False,
@@ -82,6 +89,7 @@ def test_settings_round_trip_and_errors(tmp_path):
         ffmpeg_path="/opt/ffmpeg",
         ffprobe_path="/opt/ffprobe",
         default_mode="offline",
+        live_capture_seconds=7,
     )
     store.save(custom)
     assert store.load() == custom
@@ -92,6 +100,8 @@ def test_settings_round_trip_and_errors(tmp_path):
         AppSettings(default_mode="bogus")
     with pytest.raises(SettingsError):
         AppSettings(ffmpeg_path="")
+    with pytest.raises(SettingsError):
+        AppSettings(live_capture_seconds=0)
     store.path.write_text("{not json", encoding="utf-8")
     with pytest.raises(SettingsError):
         store.load()
@@ -104,6 +114,22 @@ def test_classify_source_and_orchestrator_media_selection(tmp_path, media):
     url, info = classify_source("https://user:pw@example.com/live.ts?token=secret", allow_local=False)
     assert "secret" not in url and "pw" not in url
     assert info["mode"] == "live" and info["protocol"] == "https"
+
+    live = ApplicationController(
+        database_path=tmp_path / "live.sqlite3",
+        settings_store=SettingsStore(tmp_path / "live-settings.json"),
+    )
+    default_live = live.create_session("https://example.com/live.ts", media_enabled=False)
+    assert default_live.config["acquisition"]["run_seconds"] == 10.0
+    short_live = live.create_session(
+        "https://example.com/live.ts", media_enabled=False, live_capture_seconds=4.5
+    )
+    assert short_live.config["acquisition"]["run_seconds"] == 4.5
+    offline = live.create_session(str(media["clean_ts"]), media_enabled=False)
+    assert "run_seconds" not in offline.config["acquisition"]
+    with pytest.raises(ValidationError):
+        live.create_session("https://example.com/live.ts", live_capture_seconds=0)
+    live.close()
 
     manager = SessionManager()
     bus = EventBus()
@@ -138,3 +164,167 @@ def test_history_retention_prunes_old_sessions(tmp_path, media):
     controller.update_settings(AppSettings(retention_days=10))
     assert controller.history() == []
     controller.close()
+
+def test_application_controller_reports_progress_including_save_step(tmp_path, media):
+    controller = ApplicationController(
+        database_path=tmp_path / "history.sqlite3",
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+    )
+    session = controller.create_session(str(media["clean_ts"]), media_enabled=False)
+    events: list[dict] = []
+    analyzed = controller.run_session(
+        session,
+        media_enabled=False,
+        progress_callback=events.append,
+    )
+    assert analyzed.state.value == "completed"
+    assert events[0]["type"] == "plan"
+    assert events[0]["steps"][-1] == "save"
+    assert "save" in events[0]["steps"]
+    assert events[-1] == {"type": "finished", "state": "completed"}
+    latest: dict[str, str] = {}
+    for event in events:
+        if event.get("type") == "step":
+            latest[event["step"]] = event["state"]
+    assert latest["prepare"] == "completed"
+    assert latest["save"] == "completed"
+    assert all(latest[step] in {"completed", "skipped"} for step in events[0]["steps"])
+    save_states = [
+        event["state"]
+        for event in events
+        if event.get("type") == "step" and event.get("step") == "save"
+    ]
+    assert save_states == ["running", "completed"]
+
+    def broken_sink(payload):
+        raise RuntimeError("progress sink unavailable")
+
+    second = controller.create_session(str(media["clean_ts"]), media_enabled=False)
+    analyzed_second = controller.run_session(
+        second,
+        media_enabled=False,
+        progress_callback=broken_sink,
+    )
+    assert analyzed_second.state.value == "completed"
+    controller.close()
+
+
+class _LiveStreamHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def do_GET(self):  # noqa: N802
+        server = self.server
+        data = server.data  # type: ignore[attr-defined]
+        self.send_response(200)
+        self.send_header("Content-Type", "video/mp2t")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            while not server.stop_event.is_set():  # type: ignore[attr-defined]
+                self.wfile.write(f"{len(data):X}\r\n".encode() + data + b"\r\n")
+                self.wfile.flush()
+                server.sent.set()  # type: ignore[attr-defined]
+                time.sleep(0.02)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+
+def _start_live_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _LiveStreamHandler)
+    server.daemon_threads = True
+    server.data = build_basic_ts()  # type: ignore[attr-defined]
+    server.stop_event = threading.Event()  # type: ignore[attr-defined]
+    server.sent = threading.Event()  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/live", thread
+
+
+def _stop_live_server(server, thread) -> None:
+    server.stop_event.set()  # type: ignore[attr-defined]
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+
+def test_live_http_capture_is_bounded_and_analyzed(tmp_path):
+    server, url, thread = _start_live_server()
+    controller = ApplicationController(
+        database_path=tmp_path / "history.sqlite3",
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+    )
+    try:
+        session = controller.create_session(
+            url,
+            allow_local=True,
+            media_enabled=False,
+            live_capture_seconds=0.35,
+        )
+        assert session.config["acquisition"]["run_seconds"] == 0.35
+        analyzed = controller.run_session(session, media_enabled=False)
+        assert analyzed.state.value == "completed"
+        assert analyzed.health_report is not None
+        capture = analyzed.capture_points[0]
+        assert capture.byte_count > 0
+        acquisition = capture.stream_metadata["acquisition"]
+        assert acquisition["truncated"] is True
+        assert acquisition["transport_stats"]["stopped_at_run_seconds"] == 0.35
+    finally:
+        controller.close()
+        _stop_live_server(server, thread)
+
+
+def test_live_http_stop_finishes_capture_and_analyzes(tmp_path):
+    server, url, thread = _start_live_server()
+    controller = ApplicationController(
+        database_path=tmp_path / "history.sqlite3",
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+    )
+    session = controller.create_session(
+        url,
+        allow_local=True,
+        media_enabled=False,
+        live_capture_seconds=30,
+    )
+    outcome: dict = {}
+    errors: list[BaseException] = []
+    acquire_started = threading.Event()
+
+    def progress(payload):
+        if (
+            payload.get("type") == "step"
+            and payload.get("step") == "acquire"
+            and payload.get("state") == "running"
+        ):
+            acquire_started.set()
+
+    def run():
+        try:
+            outcome["session"] = controller.run_session(
+                session, media_enabled=False, progress_callback=progress
+            )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        assert acquire_started.wait(2.0)
+        assert server.sent.wait(2.0)  # type: ignore[attr-defined]
+        assert controller.request_stop(session.session_id) == "stopping_capture"
+        worker.join(timeout=5.0)
+        assert not worker.is_alive()
+        assert not errors
+        analyzed = outcome["session"]
+        assert analyzed.state.value == "completed"
+        assert analyzed.health_report is not None
+        acquisition = analyzed.capture_points[0].stream_metadata["acquisition"]
+        assert acquisition["truncated"] is True
+        assert acquisition["transport_stats"]["stopped_by_user"] is True
+        assert acquisition["bytes_received"] > 0
+    finally:
+        controller.close()
+        _stop_live_server(server, thread)

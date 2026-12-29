@@ -82,18 +82,19 @@ behavior, Linux desktop/packaging assets and XDG paths, and transport timestamp 
 
 - FFmpeg build here lacks the `rtsp` input protocol; RTSP adapter behavior is covered by fake-tool and
   capability tests only.
-- PySide6, pyqtgraph, and PyAV are not installed here. The GUI's runtime widgets, rendering, and
-  worker-thread behavior, plus optional independent decoder paths, need validation in an environment
-  with those dependencies.
-- Environment is Linux with no PySide6/display; Windows packaging and Linux tarball/AppImage
-  clean-machine validation are still pending (see `docs/PACKAGING.md`).
+- System Python has no PySide6/pyqtgraph/PyAV, but a user-level desktop install was created at
+  `~/.local/share/stream-diagnoser/venv` with PySide6-Essentials; offscreen GUI smoke checks
+  (main window/pages, labs, background analysis worker, history update) passed. Visual rendering,
+  file dialogs, and interactive behavior still need a real display/Wayland/X11 check.
+- Windows packaging and Linux tarball/AppImage clean-machine validation are still pending (see
+  `docs/PACKAGING.md`).
 - The UI comparative page compares two capture points (source/reference vs receiver); multi-point
   comparison beyond that is available in the core model/API but not yet exposed as a UI workflow.
 
 ## Pending work
 
 - Validate the desktop UI interactively with PySide6 on Windows and Linux (rendering, worker
-  cancellation, file dialogs, DPI, Wayland/X11).
+  cancellation, file dialogs, DPI, Wayland/X11); offscreen smoke checks already pass.
 - Build and clean-machine test the Windows package, Linux tarball, and Linux AppImage; bundle or
   document FFmpeg distribution and licensing.
 - Optional PyAV independent decoder integration when the extra is installed.

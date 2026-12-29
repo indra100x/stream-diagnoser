@@ -266,6 +266,29 @@ def test_http_adapter_detects_stalls_and_cancels_on_chunk_callback(http_server, 
     assert cancelled.stats.bytes_received < len(data)
 
 
+def test_http_adapter_soft_stop_keeps_captured_bytes(http_server, tmp_path):
+    server, base, data = http_server
+    token = CancellationToken()
+    seen: list[bytes] = []
+
+    def on_chunk(chunk: bytes, ts) -> None:
+        seen.append(chunk)
+        token.stop()
+
+    result = HTTPAdapter(chunk_size=256).acquire(
+        _opts(base + "/drip", tmp_path, read_timeout=1.0, total_timeout=5.0),
+        token,
+        on_chunk=on_chunk,
+    )
+    assert result.success is True, result.error
+    assert result.cancelled is False
+    assert result.stats.truncated is True
+    assert result.stats.transport_stats["stopped_by_user"] is True
+    assert 0 < result.stats.bytes_received < len(data)
+    assert Path(result.artifact_path).stat().st_size > 0
+    assert any("user" in warning.lower() for warning in result.warnings)
+
+
 def test_http_adapter_max_capture_bytes_truncates(http_server, tmp_path):
     server, base, data = http_server
     limit = len(data) // 3

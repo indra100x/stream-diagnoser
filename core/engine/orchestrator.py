@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,78 @@ from core.protocols.base import (
 from core.utils.logging import get_logger, log_event
 from core.utils.subprocess import CancellationToken, CancelledError
 from core.utils.time import utc_now
+from core.utils.validation import redact_text
+
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _module_detail(result: ModuleResult) -> str:
+    parts = [_plural(len(result.events), "event")]
+    if result.checks_completed:
+        parts.append(f"{_plural(len(result.checks_completed), 'check')} completed")
+    if result.checks_not_analyzed:
+        parts.append(f"{len(result.checks_not_analyzed)} not analyzed")
+    return " · ".join(parts)
+
+
+class _ProgressReporter:
+    def __init__(self, callback: ProgressCallback | None, steps: list[str]) -> None:
+        self._callback = callback
+        self._steps = list(steps)
+        self.current: str | None = None
+
+    def _emit(self, payload: dict[str, Any]) -> None:
+        if self._callback is None:
+            return
+        try:
+            self._callback(payload)
+        except Exception:  # noqa: BLE001 - progress reporting must never break analysis
+            return
+
+    @staticmethod
+    def _clean_detail(detail: str | None) -> str | None:
+        if detail is None:
+            return None
+        cleaned = redact_text(str(detail)).strip()
+        return cleaned[:180] if cleaned else None
+
+    def plan(self) -> None:
+        self._emit({"type": "plan", "steps": list(self._steps)})
+
+    def _step(self, step: str, state: str, detail: str | None = None) -> None:
+        payload: dict[str, Any] = {"type": "step", "step": step, "state": state}
+        if state == "running":
+            self.current = step
+        elif self.current == step:
+            self.current = None
+        cleaned = self._clean_detail(detail)
+        if cleaned:
+            payload["detail"] = cleaned
+        self._emit(payload)
+
+    def running(self, step: str) -> None:
+        self._step(step, "running")
+
+    def completed(self, step: str, detail: str | None = None) -> None:
+        self._step(step, "completed", detail)
+
+    def skipped(self, step: str, detail: str | None = None) -> None:
+        self._step(step, "skipped", detail)
+
+    def failed_current(self, detail: str | None = None) -> None:
+        if self.current is not None:
+            self._step(self.current, "failed", detail)
+
+    def cancelled_current(self, detail: str | None = None) -> None:
+        if self.current is not None:
+            self._step(self.current, "cancelled", detail)
+
+    def finished(self, state: str) -> None:
+        self._emit({"type": "finished", "state": state})
 
 
 @dataclass
@@ -73,6 +146,14 @@ class Orchestrator:
                 continue
         return None
 
+    def progress_plan(self, *, acquire: bool = True) -> list[str]:
+        steps = ["prepare"]
+        if acquire:
+            steps.append("acquire")
+        steps.extend(module.name for module in self._modules)
+        steps.extend(("root_cause", "correlate", "health"))
+        return steps
+
     def run_session(
         self,
         session_id: str,
@@ -80,6 +161,7 @@ class Orchestrator:
         *,
         acquire: bool = True,
         metadata: dict[str, Any] | None = None,
+        progress_callback: ProgressCallback | None = None,
     ) -> OrchestrationResult:
         session = self.session_manager.get(session_id)
         token = cancel or CancellationToken()
@@ -87,12 +169,15 @@ class Orchestrator:
             raise ValueError(f"Session must be in 'created' state, found {session.state.value}")
         self.session_manager.start(session_id)
         log_event(self.logger, logging.INFO, "session_started", session_id=session_id)
+        reporter = _ProgressReporter(progress_callback, self.progress_plan(acquire=acquire))
+        reporter.plan()
         module_results: dict[str, ModuleResult] = {}
         acquisition_results: dict[str, AcquisitionResult] = {}
         root_cause_findings: list[Finding] = []
         correlation_groups: list[CorrelationGroup] = []
         health_report: HealthReport | None = None
         try:
+            reporter.running("prepare")
             token.raise_if_cancelled()
             context = DiagnosticContext(
                 session_id=session_id,
@@ -102,11 +187,36 @@ class Orchestrator:
                 metadata=dict(metadata or {}),
             )
             self._populate_existing_artifacts(session, context)
+            reporter.completed(
+                "prepare", f"{_plural(len(context.artifacts), 'artifact')} ready"
+            )
             if acquire:
-                acquisition_results = self._acquire_for_capture_points(session, context, token)
+                targets = self._pending_acquisition_targets(session)
+                if not targets:
+                    reporter.skipped("acquire", "Using existing capture artifact(s)")
+                else:
+                    reporter.running("acquire")
+                    acquisition_results = self._acquire_for_capture_points(session, context, token)
+                    if acquisition_results:
+                        if token.stop_requested and not any(
+                            result.stats.bytes_received > 0
+                            for result in acquisition_results.values()
+                        ):
+                            raise CancelledError("No capture data received before stop")
+                        stopped_by_user = any(
+                            result.stats.transport_stats.get("stopped_by_user")
+                            for result in acquisition_results.values()
+                        )
+                        detail = f"{_plural(len(acquisition_results), 'capture')} acquired"
+                        if stopped_by_user:
+                            detail += " · stopped by user"
+                        reporter.completed("acquire", detail)
+                    else:
+                        reporter.skipped("acquire", "No compatible acquisition adapter")
             token.raise_if_cancelled()
             for module in self._modules:
                 token.raise_if_cancelled()
+                reporter.running(module.name)
                 result = module.analyze(context)
                 module_results[module.name] = result
                 self._merge_module_result(session, result)
@@ -121,7 +231,9 @@ class Orchestrator:
                     module=module.name,
                     events=len(result.events),
                 )
+                reporter.completed(module.name, _module_detail(result))
             token.raise_if_cancelled()
+            reporter.running("root_cause")
             decoder_outcomes = context.metadata.get("decoder_outcomes")
             root_cause_findings = self._root_cause_engine.analyze(
                 session_id=session_id,
@@ -132,8 +244,16 @@ class Orchestrator:
                 checks_completed=list(session.checks_completed),
                 checks_not_analyzed=dict(session.checks_not_analyzed),
             )
+            reporter.completed(
+                "root_cause", f"{_plural(len(root_cause_findings), 'finding')}"
+            )
+            token.raise_if_cancelled()
+            reporter.running("correlate")
             correlation_groups = correlate_events(
                 list(session.events), tolerance_s=self._root_cause_engine.tolerance_s
+            )
+            reporter.completed(
+                "correlate", f"{_plural(len(correlation_groups), 'group')}"
             )
             session.findings.extend(root_cause_findings)
             session.metrics["root_cause"] = {
@@ -142,6 +262,8 @@ class Orchestrator:
                 "finding_codes": [finding.hypothesis_code for finding in root_cause_findings],
                 "correlation_group_ids": [group.group_id for group in correlation_groups],
             }
+            token.raise_if_cancelled()
+            reporter.running("health")
             health_report = self._health_scorer.score(
                 session_id,
                 list(session.events),
@@ -152,14 +274,20 @@ class Orchestrator:
             )
             session.health_report = health_report
             token.raise_if_cancelled()
+            reporter.completed(
+                "health", f"score {health_report.overall_score:.1f} / 100"
+            )
             self.session_manager.complete(session_id)
             log_event(self.logger, logging.INFO, "session_completed", session_id=session_id)
         except CancelledError:
             self.session_manager.cancel(session_id, reason="cancelled by user")
+            reporter.cancelled_current("Cancelled by user")
             log_event(self.logger, logging.INFO, "session_cancelled", session_id=session_id)
         except Exception as exc:
             self.session_manager.fail(session_id, str(exc))
+            reporter.failed_current(str(exc))
             log_event(self.logger, logging.ERROR, "session_failed", session_id=session_id, error=str(exc))
+        reporter.finished(session.state.value)
         return OrchestrationResult(
             session=session,
             module_results=module_results,
@@ -185,6 +313,14 @@ class Orchestrator:
                 )
                 context.capture_points.append(cp)
 
+    @staticmethod
+    def _pending_acquisition_targets(session: AnalysisSession) -> list[CapturePoint]:
+        return [
+            cp
+            for cp in session.capture_points
+            if not (cp.artifact_path and Path(cp.artifact_path).exists())
+        ]
+
     def _acquire_for_capture_points(
         self,
         session: AnalysisSession,
@@ -192,9 +328,7 @@ class Orchestrator:
         token: CancellationToken,
     ) -> dict[str, AcquisitionResult]:
         results: dict[str, AcquisitionResult] = {}
-        targets = [
-            cp for cp in session.capture_points if not (cp.artifact_path and Path(cp.artifact_path).exists())
-        ]
+        targets = self._pending_acquisition_targets(session)
         if not targets:
             return results
         options_cfg = session.config.get("acquisition", {})

@@ -215,8 +215,9 @@ not deleted by history pruning.
 
 ## 8. Known status
 
-Interactive GUI runtime validation, Windows packaging, and Linux AppImage/tarball clean-machine
-validation are pending because the current development environment has Linux with no PySide6 and no
-display. The launch, import-fallback, desktop-entry, and packaging-script checks are covered by unit
-tests, but the checklists above are the required acceptance gate before calling a build
+Interactive GUI validation (visual rendering/file dialogs/Wayland/X11), Windows packaging, and
+Linux AppImage/tarball clean-machine validation are pending. A user-level Linux install with
+PySide6-Essentials has been smoke-tested offscreen (window construction, pages, labs, background
+analysis worker, history update); launch/import-fallback/desktop-entry/packaging-script checks are
+covered by unit tests. The checklists above are the required acceptance gate before calling a build
 release-ready.

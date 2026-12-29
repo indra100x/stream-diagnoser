@@ -16,13 +16,22 @@ class CancellationToken:
 
     def __init__(self, event: threading.Event | None = None):
         self._event = event or threading.Event()
+        self._stop_event = threading.Event()
 
     @property
     def cancelled(self) -> bool:
         return self._event.is_set()
 
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set()
+
     def cancel(self) -> None:
         self._event.set()
+
+    def stop(self) -> None:
+        """Request a graceful stop of in-progress capture without cancelling analysis."""
+        self._stop_event.set()
 
     def wait(self, timeout: float | None = None) -> bool:
         return self._event.wait(timeout)
@@ -44,8 +53,15 @@ class _ChildToken(CancellationToken):
     def cancelled(self) -> bool:
         return self._event.is_set() or self._parent.cancelled
 
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set() or self._parent.stop_requested
+
     def cancel(self) -> None:
         self._event.set()
+
+    def stop(self) -> None:
+        self._stop_event.set()
 
     def wait(self, timeout: float | None = None) -> bool:
         if self.cancelled:

@@ -257,3 +257,84 @@ def test_event_bus_bounded_history_and_unsubscribe():
         )
     )
     assert "after" not in calls
+
+def test_orchestrator_progress_reports_plan_steps_and_finish():
+    manager = SessionManager()
+    bus = EventBus()
+    session = manager.create_session(source="file:///tmp/x.ts", mode="offline")
+    orch = Orchestrator(manager, bus)
+    orch.register_module(_FakeModule())
+    events: list[dict] = []
+    result = orch.run_session(session.session_id, acquire=True, progress_callback=events.append)
+    assert result.session.state == SessionState.COMPLETED
+    assert events[0] == {
+        "type": "plan",
+        "steps": ["prepare", "acquire", "fake", "root_cause", "correlate", "health"],
+    }
+    assert events[-1] == {"type": "finished", "state": "completed"}
+    step_events = [event for event in events if event.get("type") == "step"]
+    latest = {event["step"]: event["state"] for event in step_events}
+    assert latest == {
+        "prepare": "completed",
+        "acquire": "skipped",
+        "fake": "completed",
+        "root_cause": "completed",
+        "correlate": "completed",
+        "health": "completed",
+    }
+    fake_events = [event for event in step_events if event["step"] == "fake"]
+    assert [event["state"] for event in fake_events] == ["running", "completed"]
+    assert "1 event" in fake_events[-1]["detail"]
+    assert "1 check completed" in fake_events[-1]["detail"]
+
+
+def test_orchestrator_progress_survives_sink_errors_and_reports_failures_and_cancel():
+    manager = SessionManager()
+    bus = EventBus()
+    session = manager.create_session(source="file:///tmp/x.ts")
+    orch = Orchestrator(manager, bus)
+    orch.register_module(_FakeModule())
+
+    def broken_sink(payload):
+        raise RuntimeError("progress sink unavailable")
+
+    result = orch.run_session(session.session_id, acquire=False, progress_callback=broken_sink)
+    assert result.session.state == SessionState.COMPLETED
+
+    fail_session = manager.create_session(source="file:///tmp/x.ts")
+
+    class _Boom(DiagnosticModule):
+        name = "boom"
+
+        def analyze(self, context: DiagnosticContext) -> ModuleResult:
+            raise RuntimeError("exploded")
+
+    fail_orch = Orchestrator(manager, bus)
+    fail_orch.register_module(_Boom())
+    fail_events: list[dict] = []
+    failed = fail_orch.run_session(
+        fail_session.session_id, acquire=False, progress_callback=fail_events.append
+    )
+    assert failed.session.state == SessionState.FAILED
+    assert fail_events[-1] == {"type": "finished", "state": "failed"}
+    assert any(
+        event.get("step") == "boom" and event.get("state") == "failed"
+        for event in fail_events
+    )
+
+    token = CancellationToken()
+    token.cancel()
+    cancel_session = manager.create_session(source="file:///tmp/x.ts")
+    cancel_events: list[dict] = []
+    cancelled = orch.run_session(
+        cancel_session.session_id,
+        cancel=token,
+        acquire=False,
+        progress_callback=cancel_events.append,
+    )
+    assert cancelled.session.state == SessionState.CANCELLED
+    assert cancel_events[-1] == {"type": "finished", "state": "cancelled"}
+    assert any(
+        event.get("step") == "prepare" and event.get("state") == "cancelled"
+        for event in cancel_events
+    )

@@ -39,10 +39,12 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 1
     from app.application import ApplicationController
+    from ui.icons import app_icon
     from ui.windows.main_window import MainWindow
 
     application = QApplication(raw_args[:1])
     application.setApplicationName("Stream Diagnoser")
+    application.setWindowIcon(app_icon())
     application.setOrganizationName("Stream Diagnoser")
     controller = ApplicationController()
     window = MainWindow(controller, initial_source=parsed.capture)

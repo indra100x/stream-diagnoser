@@ -20,6 +20,7 @@ class AppSettings:
     ffprobe_path: str = "ffprobe"
     database_path: str = ""
     default_mode: str = "auto"
+    live_capture_seconds: int = 10
 
     def __post_init__(self) -> None:
         if self.retention_days < 0:
@@ -28,6 +29,8 @@ class AppSettings:
             raise SettingsError("default_mode must be auto, offline, or live")
         if not self.ffmpeg_path or not self.ffprobe_path:
             raise SettingsError("ffmpeg_path and ffprobe_path must not be empty")
+        if self.live_capture_seconds <= 0:
+            raise SettingsError("live_capture_seconds must be positive")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -45,6 +48,9 @@ class AppSettings:
             ffprobe_path=str(data.get("ffprobe_path", defaults.ffprobe_path)),
             database_path=str(data.get("database_path", defaults.database_path)),
             default_mode=str(data.get("default_mode", defaults.default_mode)),
+            live_capture_seconds=int(
+                data.get("live_capture_seconds", defaults.live_capture_seconds)
+            ),
         )
 
 

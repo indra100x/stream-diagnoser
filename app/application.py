@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from app.bootstrap import (
 from core.comparison.workflow import compare_capture_files
 from core.models.session import AnalysisSession
 from core.utils.subprocess import CancellationToken
-from core.utils.validation import Redactor
+from core.utils.validation import Redactor, ValidationError
 from reports.export import build_report, export_session_reports, render_report_html, report_to_json
 from storage.database import Database
 from storage.repositories import (
@@ -45,6 +46,7 @@ class ApplicationController:
         self.events = EventRepository(self.database)
         self.findings = FindingRepository(self.database)
         self._tokens: dict[str, CancellationToken] = {}
+        self._active_steps: dict[str, str] = {}
         self._lock = threading.RLock()
         self._last_sessions: dict[str, AnalysisSession] = {}
 
@@ -67,18 +69,29 @@ class ApplicationController:
         *,
         allow_local: bool | None = None,
         media_enabled: bool | None = None,
+        live_capture_seconds: float | None = None,
         session_id: str | None = None,
     ) -> AnalysisSession:
         allow = self.settings.allow_local if allow_local is None else allow_local
         self._validate_source(source, allow_local=allow)
         manager, _, _ = self._engine(media_enabled=media_enabled)
         redacted, info = classify_source(source, allow_local=allow)
+        acquisition: dict[str, Any] = {
+            "allow_local": bool(allow or info["is_local"]),
+            "ffmpeg_path": self.settings.ffmpeg_path,
+            "ffprobe_path": self.settings.ffprobe_path,
+        }
+        if info["mode"] == "live":
+            limit = (
+                self.settings.live_capture_seconds
+                if live_capture_seconds is None
+                else live_capture_seconds
+            )
+            if limit <= 0:
+                raise ValidationError("Live capture duration must be positive")
+            acquisition["run_seconds"] = float(limit)
         config = {
-            "acquisition": {
-                "allow_local": bool(allow or info["is_local"]),
-                "ffmpeg_path": self.settings.ffmpeg_path,
-                "ffprobe_path": self.settings.ffprobe_path,
-            },
+            "acquisition": acquisition,
             "media": {
                 "ffmpeg_path": self.settings.ffmpeg_path,
                 "ffprobe_path": self.settings.ffprobe_path,
@@ -107,12 +120,25 @@ class ApplicationController:
         orchestrator = build_orchestrator(manager, bus, media_enabled=enabled)
         return manager, bus, orchestrator
 
+    @staticmethod
+    def _emit_progress(
+        callback: Callable[[dict[str, Any]], None] | None,
+        payload: dict[str, Any],
+    ) -> None:
+        if callback is None:
+            return
+        try:
+            callback(payload)
+        except Exception:  # noqa: BLE001 - progress reporting must never break analysis
+            return
+
     def run_session(
         self,
         session: AnalysisSession,
         *,
         media_enabled: bool | None = None,
         cancel: CancellationToken | None = None,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> AnalysisSession:
         """Run analysis for a prepared session and persist the redacted report.
 
@@ -125,16 +151,93 @@ class ApplicationController:
         token = cancel or CancellationToken()
         with self._lock:
             self._tokens[session.session_id] = token
+
+        def forward(payload: dict[str, Any]) -> None:
+            if not isinstance(payload, dict):
+                return
+            kind = payload.get("type")
+            if kind == "finished":
+                return
+            if kind == "step":
+                step = str(payload.get("step") or "")
+                state = str(payload.get("state") or "")
+                with self._lock:
+                    if state == "running" and step:
+                        self._active_steps[session.session_id] = step
+                    elif self._active_steps.get(session.session_id) == step:
+                        self._active_steps.pop(session.session_id, None)
+            if kind == "plan":
+                steps = [str(step) for step in payload.get("steps", [])]
+                if "save" not in steps:
+                    steps.append("save")
+                self._emit_progress(progress_callback, {"type": "plan", "steps": steps})
+                return
+            self._emit_progress(progress_callback, payload)
+
         try:
-            result = orchestrator.run_session(session.session_id, cancel=token, acquire=True)
+            result = orchestrator.run_session(
+                session.session_id,
+                cancel=token,
+                acquire=True,
+                progress_callback=forward,
+            )
             analyzed = result.session
             with self._lock:
                 self._last_sessions[analyzed.session_id] = analyzed
-            self.sessions.save_session(analyzed)
+            self._emit_progress(
+                progress_callback,
+                {"type": "step", "step": "save", "state": "running"},
+            )
+            try:
+                self.sessions.save_session(analyzed)
+            except Exception:
+                self._emit_progress(
+                    progress_callback,
+                    {
+                        "type": "step",
+                        "step": "save",
+                        "state": "failed",
+                        "detail": "Could not save the report to local history",
+                    },
+                )
+                raise
+            self._emit_progress(
+                progress_callback,
+                {
+                    "type": "step",
+                    "step": "save",
+                    "state": "completed",
+                    "detail": "Saved to local history",
+                },
+            )
+            self._emit_progress(
+                progress_callback,
+                {"type": "finished", "state": analyzed.state.value},
+            )
             return analyzed
+        except Exception:
+            self._emit_progress(
+                progress_callback,
+                {"type": "finished", "state": "failed"},
+            )
+            raise
         finally:
             with self._lock:
                 self._tokens.pop(session.session_id, None)
+                self._active_steps.pop(session.session_id, None)
+
+    def request_stop(self, session_id: str) -> str:
+        """Stop acquisition gracefully when possible, otherwise cancel analysis."""
+        with self._lock:
+            token = self._tokens.get(session_id)
+            active_step = self._active_steps.get(session_id)
+        if token is None:
+            return "not_running"
+        if active_step == "acquire":
+            token.stop()
+            return "stopping_capture"
+        token.cancel()
+        return "cancelled"
 
     def cancel_session(self, session_id: str) -> bool:
         with self._lock:

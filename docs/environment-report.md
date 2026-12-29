@@ -25,16 +25,16 @@ amqp, async, bluray, cache, concat, concatf, crypto, data, fd, ffrtmphttp, file,
 
 ## Optional Python packages
 
-- `PySide6`: missing
+- `PySide6`: installed
 - `pyqtgraph`: missing
 - `av`: missing
-- `pytest`: installed
-- `sqlalchemy`: installed
+- `pytest`: missing
+- `sqlalchemy`: missing
 
 ## Platform limitations and notes
 
 - FFmpeg build is missing input protocols: rtsp
-- PySide6 not installed: desktop UI cannot start in this environment (diagnostic core and CLI still work)
 - PyAV not installed: optional independent decoder path unavailable; FFmpeg subprocess decoding is still used
-- Environment is not Windows: packaging and clean-machine checks must still be verified on Windows
+- Windows packaging and clean-machine checks must still be verified on Windows
+- Linux desktop bundle/AppImage builds require PySide6 + PyInstaller and distro-level validation
 - Learning labs use clearly labeled synthetic data and are offline-only

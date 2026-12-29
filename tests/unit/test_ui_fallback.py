@@ -17,6 +17,7 @@ def test_ui_modules_import_without_qt_and_fail_clearly_when_instantiated():
         "ui.workers",
         "ui.widgets.metric_card",
         "ui.widgets.stream_input",
+        "ui.widgets.analysis_progress",
         "ui.widgets.capture_role_selector",
         "ui.widgets.event_table",
         "ui.widgets.timeline",
